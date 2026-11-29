@@ -1,0 +1,26 @@
+name = "school-platform-worker"
+main = "src/index.ts"
+compatibility_date = "2025-02-14"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "school_platform_db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "src/db/migrations"
+
+[[r2_buckets]]
+binding = "ASSETS_BUCKET"
+bucket_name = "school-platform-assets"
+
+[[kv_namespaces]]
+binding = "PUBLIC_CACHE"
+id = "00000000000000000000000000000000"
+
+[[queues.producers]]
+binding = "SYNC_QUEUE"
+queue = "school-sync-queue"
+
+[vars]
+ENVIRONMENT = "development"
+APP_DOMAIN = "schoolplatform.local"

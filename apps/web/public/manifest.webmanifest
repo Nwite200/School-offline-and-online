@@ -1,0 +1,9 @@
+{
+  "name": "ScholaOS — Digital School & Offline CBT",
+  "short_name": "ScholaOS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6FAFD",
+  "theme_color": "#00C8F8",
+  "description": "Cloudflare-first school management, public website builder, and offline-first CBT runner."
+}
