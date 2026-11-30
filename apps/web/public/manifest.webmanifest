@@ -3,7 +3,15 @@
   "short_name": "ScholaOS",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F6FAFD",
-  "theme_color": "#00C8F8",
-  "description": "Cloudflare-first school management, public website builder, and offline-first CBT runner."
+  "background_color": "#F4F6FA",
+  "theme_color": "#0D1B2A",
+  "description": "School websites, management, admissions, portals, and offline-first CBT.",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }

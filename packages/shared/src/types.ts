@@ -14,6 +14,9 @@ export interface SessionClaims {
   email: string;
   fullName: string;
   institutionId: string;
+  institutionName?: string;
+  /** Student record id for role=student (never the user id). */
+  studentId?: string;
   role: Role;
   isPlatformSuperAdmin?: boolean;
   supportSessionId?: string;
@@ -24,8 +27,13 @@ export interface CbtQuestion {
   id: string;
   prompt: string;
   options: string[];
-  correctIndex: number;
+  /** Only present in authoring payloads and the server-side answer key. */
+  correctIndex?: number;
   points: number;
+}
+
+export interface CbtAuthoringQuestion extends CbtQuestion {
+  correctIndex: number;
 }
 
 export interface CbtExamPackagePayload {

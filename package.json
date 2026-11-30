@@ -9,6 +9,8 @@
   "scripts": {
     "dev:worker": "npm --workspace=apps/worker run dev",
     "dev:web": "npm --workspace=apps/web run dev",
+    "db:migrate:local": "npm --workspace=apps/worker run db:migrate:local",
+    "db:migrate:remote": "npm --workspace=apps/worker run db:migrate:remote",
     "build": "npm --workspace=packages/shared run build && npm --workspace=apps/web run build",
     "typecheck": "npm --workspace=packages/shared run typecheck && npm --workspace=apps/worker run typecheck && npm --workspace=apps/web run typecheck",
     "test": "vitest run"

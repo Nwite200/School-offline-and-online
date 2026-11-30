@@ -54,6 +54,7 @@ authRoutes.post('/register-school', async (c) => {
   const institutionId = crypto.randomUUID();
   const userId = crypto.randomUUID();
   const membershipId = crypto.randomUUID();
+  const admissionCycleId = crypto.randomUUID();
   const passwordHash = await hashPassword(body.password);
 
   await c.env.DB.batch([
@@ -113,6 +114,10 @@ authRoutes.post('/register-school', async (c) => {
       `INSERT INTO subscriptions (id, institution_id, plan_tier, status, max_students, max_storage_mb)
        VALUES (?, ?, 'starter_free', 'active', 150, 500)`
     ).bind(crypto.randomUUID(), institutionId),
+    c.env.DB.prepare(
+      `INSERT INTO admission_cycles (id, institution_id, title, is_open, form_schema_json, created_at)
+       VALUES (?, ?, ?, 1, '[]', datetime('now'))`
+    ).bind(admissionCycleId, institutionId, `${body.schoolName.trim()} Admissions`),
   ]);
 
   await writeAuditLog(c.env.DB, {
@@ -129,6 +134,7 @@ authRoutes.post('/register-school', async (c) => {
     email,
     fullName: body.fullName.trim(),
     institutionId,
+    institutionName: body.schoolName.trim(),
     role: 'school_admin',
     exp: Math.floor(Date.now() / 1000) + 60 * 60 * 12,
   };
@@ -173,15 +179,35 @@ authRoutes.post('/login', async (c) => {
 
   const membershipQuery = body.institutionId
     ? c.env.DB.prepare(
-        `SELECT institution_id, role FROM memberships WHERE user_id = ? AND institution_id = ? AND status = 'active' LIMIT 1`
+        `SELECT m.institution_id, m.role, i.name AS institution_name
+         FROM memberships m
+         INNER JOIN institutions i ON i.id = m.institution_id
+         WHERE m.user_id = ? AND m.institution_id = ? AND m.status = 'active' LIMIT 1`
       ).bind(user.id, body.institutionId)
     : c.env.DB.prepare(
-        `SELECT institution_id, role FROM memberships WHERE user_id = ? AND status = 'active' LIMIT 1`
+        `SELECT m.institution_id, m.role, i.name AS institution_name
+         FROM memberships m
+         INNER JOIN institutions i ON i.id = m.institution_id
+         WHERE m.user_id = ? AND m.status = 'active' LIMIT 1`
       ).bind(user.id);
 
-  const membership = await membershipQuery.first<{ institution_id: string; role: Role }>();
+  const membership = await membershipQuery.first<{
+    institution_id: string;
+    role: Role;
+    institution_name: string;
+  }>();
   if (!membership) {
     return c.json({ error: 'No active institution membership found' }, 403);
+  }
+
+  let studentId: string | undefined;
+  if (membership.role === 'student') {
+    const student = await c.env.DB.prepare(
+      `SELECT id FROM students WHERE user_id = ? AND institution_id = ? LIMIT 1`
+    )
+      .bind(user.id, membership.institution_id)
+      .first<{ id: string }>();
+    studentId = student?.id;
   }
 
   const claims: SessionClaims = {
@@ -189,6 +215,8 @@ authRoutes.post('/login', async (c) => {
     email: user.email,
     fullName: user.full_name,
     institutionId: membership.institution_id,
+    institutionName: membership.institution_name,
+    studentId,
     role: membership.role,
     isPlatformSuperAdmin: user.is_platform_super_admin === 1,
     exp: Math.floor(Date.now() / 1000) + 60 * 60 * 12,

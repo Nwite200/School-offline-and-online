@@ -5,7 +5,9 @@ export type Permission =
   | 'website:write_draft'
   | 'website:publish'
   | 'school:manage_settings'
+  | 'school:read_students'
   | 'school:manage_students'
+  | 'school:read_announcements'
   | 'school:manage_staff'
   | 'school:manage_academics'
   | 'school:manage_attendance'
@@ -28,6 +30,8 @@ const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'website:write_draft',
     'website:publish',
     'school:manage_settings',
+    'school:read_students',
+    'school:read_announcements',
     'support:grant_session',
     'billing:manage',
   ],
@@ -36,6 +40,8 @@ const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'website:write_draft',
     'website:publish',
     'school:manage_settings',
+    'school:read_students',
+    'school:read_announcements',
     'school:manage_students',
     'school:manage_staff',
     'school:manage_academics',
@@ -45,14 +51,18 @@ const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'admissions:review',
     'admissions:enrol',
     'cbt:author',
+    'cbt:sync_submission',
     'support:grant_session',
     'billing:manage',
   ],
   teacher: [
     'website:read_public',
+    'school:read_students',
+    'school:read_announcements',
     'school:manage_attendance',
     'school:manage_grading',
     'cbt:author',
+    'cbt:sync_submission',
   ],
   student: [
     'website:read_public',

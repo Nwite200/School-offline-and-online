@@ -127,13 +127,16 @@ onboardingRoutes.post('/draft', requirePermission('website:write_draft'), async 
 onboardingRoutes.post('/approve', requirePermission('school:manage_settings'), async (c) => {
   const session = c.get('session');
   const profile = await c.env.DB.prepare(
-    `SELECT draft_data_json FROM onboarding_profiles WHERE institution_id = ?`
+    `SELECT draft_data_json, approved_at FROM onboarding_profiles WHERE institution_id = ?`
   )
     .bind(session.institutionId)
-    .first<{ draft_data_json: string }>();
+    .first<{ draft_data_json: string; approved_at: string | null }>();
 
   if (!profile) {
     return c.json({ error: 'No onboarding draft found to approve' }, 404);
+  }
+  if (profile.approved_at) {
+    return c.json({ error: 'This onboarding plan has already been approved' }, 409);
   }
 
   const draft = JSON.parse(profile.draft_data_json) as OnboardingDraftInput;

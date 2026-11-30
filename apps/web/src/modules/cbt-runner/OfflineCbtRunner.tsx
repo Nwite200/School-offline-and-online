@@ -4,6 +4,7 @@ import {
   signExamPackage,
   verifyExamPackage,
   type CbtExamPackagePayload,
+  type Role,
   type SignedCbtPackage,
 } from '@school/shared';
 import {
@@ -20,9 +21,10 @@ import {
 interface OfflineCbtRunnerProps {
   token: string | null;
   studentId: string;
+  role?: Role;
 }
 
-export function OfflineCbtRunner({ token, studentId }: OfflineCbtRunnerProps) {
+export function OfflineCbtRunner({ token, studentId, role }: OfflineCbtRunnerProps) {
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [packages, setPackages] = useState<SignedCbtPackage[]>([]);
   const [activePkg, setActivePkg] = useState<SignedCbtPackage | null>(null);
@@ -30,6 +32,7 @@ export function OfflineCbtRunner({ token, studentId }: OfflineCbtRunnerProps) {
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [pendingQueue, setPendingQueue] = useState<PendingSubmission[]>([]);
   const [statusMessage, setStatusMessage] = useState<string>('');
+  const [syncingPackages, setSyncingPackages] = useState(false);
 
   const refreshLocalState = useCallback(async () => {
     const [pkgs, queued] = await Promise.all([listOfflinePackages(), listPendingSubmissions()]);
@@ -59,6 +62,66 @@ export function OfflineCbtRunner({ token, studentId }: OfflineCbtRunnerProps) {
     }
     await refreshLocalState();
   }, [refreshLocalState, token]);
+
+  const syncServerPackages = useCallback(async () => {
+    if (!token || !navigator.onLine || role === 'parent') return;
+    setSyncingPackages(true);
+    try {
+      const listUrl = role === 'student' ? '/api/portal/student/exams' : '/api/cbt/exams';
+      const listRes = await fetch(listUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!listRes.ok) {
+        setStatusMessage('Could not load exams for this school. Try again when online.');
+        return;
+      }
+      const listData = (await listRes.json()) as {
+        exams?: Array<{ id: string; status: string }>;
+      };
+      const published = (listData.exams ?? []).filter((exam) => exam.status === 'published');
+      let imported = 0;
+      let rejected = 0;
+
+      for (const exam of published) {
+        const packageRes = await fetch(`/api/cbt/exams/${exam.id}/package`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!packageRes.ok) continue;
+        const packageData = (await packageRes.json()) as { signedPackage: SignedCbtPackage };
+        const pkg = packageData.signedPackage;
+        const valid = await verifyExamPackage(pkg.payload, pkg.signature, pkg.publicKeyJwk);
+        if (!valid) {
+          rejected += 1;
+          continue;
+        }
+        await saveOfflinePackage(pkg);
+        imported += 1;
+      }
+
+      await refreshLocalState();
+      if (rejected > 0) {
+        setStatusMessage(
+          `Imported ${imported} exam package${imported === 1 ? '' : 's'}; ${rejected} failed signature verification.`,
+        );
+      } else if (imported > 0) {
+        setStatusMessage(
+          `Downloaded ${imported} signed exam package${imported === 1 ? '' : 's'} for offline use.`,
+        );
+      } else if (published.length === 0) {
+        setStatusMessage('No published exams are available to download yet.');
+      } else {
+        setStatusMessage('Exam packages are already up to date.');
+      }
+    } catch {
+      setStatusMessage('Network error while downloading exams. Existing offline packages are unaffected.');
+    } finally {
+      setSyncingPackages(false);
+    }
+  }, [token, role, refreshLocalState]);
+
+  useEffect(() => {
+    if (token && navigator.onLine) void syncServerPackages();
+  }, [token, syncServerPackages]);
 
   useEffect(() => {
     refreshLocalState();
@@ -200,9 +263,7 @@ export function OfflineCbtRunner({ token, studentId }: OfflineCbtRunnerProps) {
       </div>
 
       {statusMessage && (
-        <div className="card-flat" style={{ marginBottom: '1rem', borderLeft: '4px solid var(--coral-accent)' }}>
-          {statusMessage}
-        </div>
+        <div className="en-alert">{statusMessage}</div>
       )}
 
       {!activePkg ? (
@@ -211,12 +272,26 @@ export function OfflineCbtRunner({ token, studentId }: OfflineCbtRunnerProps) {
             <button type="button" className="btn-primary" onClick={prepareDemoSignedPackage}>
               Prepare Signed Offline Package
             </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!token || !isOnline || syncingPackages || role === 'parent'}
+              onClick={() => void syncServerPackages()}
+            >
+              {syncingPackages ? 'Downloading…' : 'Sync School Exams'}
+            </button>
             {pendingQueue.length > 0 && isOnline && token && (
               <button type="button" className="btn-secondary" onClick={() => void syncPendingQueue()}>
                 Retry Sync Now
               </button>
             )}
           </div>
+          {!token && (
+            <p className="en-muted" style={{ marginBottom: '1rem' }}>
+              Sign in to download your school&apos;s published, signed exams. The demo package below
+              works offline without an account.
+            </p>
+          )}
 
           <div className="grid-3">
             {packages.map((pkg) => (

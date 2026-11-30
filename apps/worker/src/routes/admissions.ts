@@ -15,7 +15,7 @@ admissionsRoutes.get('/cycles/:slug', async (c) => {
      FROM admission_cycles ac
      INNER JOIN institutions i ON i.id = ac.institution_id
      WHERE i.slug = ? AND ac.is_open = 1
-     ORDER BY rowid DESC LIMIT 1`
+     ORDER BY ac.created_at DESC LIMIT 1`
   ).bind(slug).first<{ id: string; title: string; form_schema_json: string }>();
   if (!row) return c.json({ error: 'No open admission cycle found' }, 404);
   return c.json({ cycle: { id: row.id, title: row.title, schema: JSON.parse(row.form_schema_json) } });
@@ -40,7 +40,7 @@ admissionsRoutes.post('/apply/:cycleId', async (c) => {
   if (!cycle) return c.json({ error: 'Cycle not found or closed' }, 404);
 
   const id = crypto.randomUUID();
-  const trackingCode = `APP-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  const trackingCode = `APP-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 
   await c.env.DB.prepare(
     `INSERT INTO admission_applications
@@ -71,6 +71,84 @@ admissionsRoutes.get('/track/:trackingCode', async (c) => {
 
 admissionsRoutes.use('/manage/*', requireAuth);
 
+// Admission cycles — the public application window for a school
+admissionsRoutes.get('/manage/cycles', requirePermission('admissions:review'), async (c) => {
+  const session = c.get('session');
+  const rows = await c.env.DB.prepare(
+    `SELECT ac.id, ac.title, ac.is_open, ac.form_schema_json, ac.created_at,
+            (SELECT COUNT(*) FROM admission_applications aa WHERE aa.cycle_id = ac.id) AS application_count
+     FROM admission_cycles ac
+     WHERE ac.institution_id = ?
+     ORDER BY ac.created_at DESC`
+  )
+    .bind(session.institutionId)
+    .all();
+  return c.json({ cycles: rows.results ?? [] });
+});
+
+admissionsRoutes.post('/manage/cycles', requirePermission('admissions:review'), async (c) => {
+  const session = c.get('session');
+  const body = await c.req.json<{ title?: string; formSchema?: unknown }>();
+
+  if (!body.title?.trim()) {
+    return c.json({ error: 'title is required' }, 400);
+  }
+
+  const id = crypto.randomUUID();
+  await c.env.DB.prepare(
+    `INSERT INTO admission_cycles (id, institution_id, title, is_open, form_schema_json, created_at)
+     VALUES (?, ?, ?, 1, ?, datetime('now'))`
+  )
+    .bind(id, session.institutionId, body.title.trim(), JSON.stringify(body.formSchema ?? []))
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    institutionId: session.institutionId,
+    actorUserId: session.sub,
+    actorRole: session.role,
+    action: 'admissions.cycle_created',
+    resourceType: 'admission_cycle',
+    resourceId: id,
+    details: { title: body.title.trim() },
+  });
+
+  return c.json({ id, title: body.title.trim(), isOpen: true }, 201);
+});
+
+admissionsRoutes.patch('/manage/cycles/:id', requirePermission('admissions:review'), async (c) => {
+  const session = c.get('session');
+  const id = c.req.param('id');
+  const body = await c.req.json<{ title?: string; isOpen?: boolean }>();
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, title, is_open FROM admission_cycles WHERE id = ? AND institution_id = ?`
+  )
+    .bind(id, session.institutionId)
+    .first<{ id: string; title: string; is_open: number }>();
+
+  if (!existing) return c.json({ error: 'Admission cycle not found' }, 404);
+
+  const nextTitle = body.title?.trim() || existing.title;
+  const nextOpen = body.isOpen === undefined ? existing.is_open : body.isOpen ? 1 : 0;
+
+  await c.env.DB.prepare(
+    `UPDATE admission_cycles SET title = ?, is_open = ? WHERE id = ? AND institution_id = ?`
+  )
+    .bind(nextTitle, nextOpen, id, session.institutionId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    institutionId: session.institutionId,
+    actorUserId: session.sub,
+    actorRole: session.role,
+    action: nextOpen ? 'admissions.cycle_opened' : 'admissions.cycle_closed',
+    resourceType: 'admission_cycle',
+    resourceId: id,
+  });
+
+  return c.json({ ok: true, isOpen: nextOpen === 1 });
+});
+
 admissionsRoutes.get('/manage/applications', requirePermission('admissions:review'), async (c) => {
   const session = c.get('session');
   const statusFilter = c.req.query('status') ?? '';
@@ -91,13 +169,16 @@ admissionsRoutes.patch('/manage/applications/:id', requirePermission('admissions
   const session = c.get('session');
   const id = c.req.param('id');
   const body = await c.req.json<{
-    status?: 'submitted' | 'under_review' | 'accepted' | 'rejected' | 'enrolled';
+    status?: 'submitted' | 'under_review' | 'accepted' | 'rejected';
     decisionNotes?: string;
   }>();
 
-  const validStatuses = ['submitted', 'under_review', 'accepted', 'rejected', 'enrolled'];
+  const validStatuses = ['submitted', 'under_review', 'accepted', 'rejected'];
   if (!body.status || !validStatuses.includes(body.status)) {
-    return c.json({ error: `status must be one of: ${validStatuses.join(', ')}` }, 400);
+    return c.json(
+      { error: `status must be one of: ${validStatuses.join(', ')}. Use the enrol endpoint to enrol an accepted applicant.` },
+      400,
+    );
   }
 
   const row = await c.env.DB.prepare(
@@ -144,6 +225,15 @@ admissionsRoutes.post('/manage/applications/:id/enrol', requirePermission('admis
 
   const studentId = crypto.randomUUID();
   const admissionNo = body.admissionNo?.trim() ?? `ENR-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+
+  const duplicate = await c.env.DB.prepare(
+    `SELECT id FROM students WHERE institution_id = ? AND admission_no = ?`
+  )
+    .bind(session.institutionId, admissionNo)
+    .first();
+  if (duplicate) {
+    return c.json({ error: 'An admission number with that value already exists' }, 409);
+  }
 
   await c.env.DB.batch([
     c.env.DB.prepare(

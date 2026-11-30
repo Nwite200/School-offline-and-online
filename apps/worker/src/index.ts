@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { secureHeaders } from 'hono/secure-headers';
 import type { AppVariables, Env } from './env.js';
 import { authRoutes } from './routes/auth.js';
 import { publicRoutes } from './routes/public.js';
@@ -14,7 +15,35 @@ import { billingRoutes } from './routes/billing.js';
 
 export const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
-app.use('*', cors());
+app.use('*', secureHeaders());
+
+function isAllowedOrigin(origin: string, env: Env): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true;
+    const domain = env.APP_DOMAIN;
+    if (!domain) return false;
+    return url.hostname === domain || url.hostname.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}
+
+app.use('*', (c, next) =>
+  cors({
+    origin: (origin) => (origin && isAllowedOrigin(origin, c.env) ? origin : null),
+    allowHeaders: ['Content-Type', 'Authorization'],
+    allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    maxAge: 86_400,
+  })(c, next)
+);
+
+app.onError((error, c) => {
+  console.error(error);
+  return c.json({ error: 'Internal server error' }, 500);
+});
+
+app.notFound((c) => c.json({ error: 'Not found' }, 404));
 
 app.get('/api/health', (c) => {
   return c.json({

@@ -1,17 +1,28 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SessionClaims } from '@school/shared';
-import { SandhillHero } from './modules/public-site/SandhillHero.js';
+import { EduHero } from './modules/public-site/EduHero.js';
+import { EduNav } from './modules/public-site/EduNav.js';
+import {
+  EduAioSection,
+  EduCtaBand,
+  EduFeatureBar,
+  EduFooter,
+  EduHowItWorks,
+  EduPrinciplesSection,
+  EduStagesSection,
+  EduStatsBar,
+} from './modules/public-site/EduLandingSections.js';
+import { PublicSchoolSite } from './modules/public-site/PublicSchoolSite.js';
 import { OfflineCbtRunner } from './modules/cbt-runner/OfflineCbtRunner.js';
-import { OnboardingAssistant } from './modules/onboarding/OnboardingAssistant.js';
 import { UnifiedDashboard } from './modules/dashboard/UnifiedDashboard.js';
-
-type ActiveView = 'showcase' | 'directory' | 'cbt' | 'auth' | 'dashboard' | 'admissions';
+import { parseHashRoute, routeToHash, type AppRoute, type AppView } from './lib/routing.js';
 
 interface DirectoryItem {
   institutionId: string;
   name: string;
   slug: string;
   institutionType: string;
+  educationLevels?: string[];
   country: string;
   state: string;
   city: string;
@@ -19,16 +30,17 @@ interface DirectoryItem {
 }
 
 export function App() {
-  const [view, setView] = useState<ActiveView>('showcase');
+  const [route, setRoute] = useState<AppRoute>(() => parseHashRoute(window.location.hash));
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem('soa_token'));
   const [session, setSession] = useState<SessionClaims | null>(() => {
-    const s = sessionStorage.getItem('soa_session');
-    return s ? (JSON.parse(s) as SessionClaims) : null;
+    const stored = sessionStorage.getItem('soa_session');
+    return stored ? (JSON.parse(stored) as SessionClaims) : null;
   });
   const [directory, setDirectory] = useState<DirectoryItem[]>([]);
   const [countryFilter, setCountryFilter] = useState('');
   const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
   const [authError, setAuthError] = useState('');
+
   // Register fields
   const [schoolName, setSchoolName] = useState('');
   const [fullName, setFullName] = useState('');
@@ -36,15 +48,66 @@ export function App() {
   const [password, setPassword] = useState('');
   const [country, setCountry] = useState('');
   const [city, setCity] = useState('');
+
   // Public admissions
   const [trackingCode, setTrackingCode] = useState('');
   const [trackResult, setTrackResult] = useState<Record<string, unknown> | null>(null);
-  const [pubStatus, setPubStatus] = useState('');
+  const [trackError, setTrackError] = useState('');
 
-  async function directoryLoad(c: string) {
-    const qs = c ? `?country=${encodeURIComponent(c)}` : '';
-    const r = await fetch(`/api/public/directory${qs}`).then(r => r.json()) as { items: DirectoryItem[] };
-    setDirectory(r.items ?? []);
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = window.location.hash;
+      // Ignore in-page anchors (for example on a public school website).
+      if (hash && !hash.startsWith('#/')) return;
+      setRoute(parseHashRoute(hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [route.view, route.slug]);
+
+  useEffect(() => {
+    if (route.view === 'directory') void directoryLoad(countryFilter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.view]);
+
+  function navigate(view: AppView, slug?: string) {
+    const hash = routeToHash(view, slug);
+    if (window.location.hash === hash) {
+      setRoute(parseHashRoute(hash));
+    } else {
+      window.location.hash = hash;
+    }
+  }
+
+  function openProtectedView() {
+    navigate(session && token ? 'dashboard' : 'auth');
+  }
+
+  function scrollToSection(id: string) {
+    if (route.view !== 'home') {
+      navigate('home');
+      window.setTimeout(() => {
+        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+      return;
+    }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function directoryLoad(filter: string) {
+    const qs = filter ? `?country=${encodeURIComponent(filter)}` : '';
+    try {
+      const result = (await fetch(`/api/public/directory${qs}`).then((r) => r.json())) as {
+        items: DirectoryItem[];
+      };
+      setDirectory(result.items ?? []);
+    } catch {
+      setDirectory([]);
+    }
   }
 
   async function handleRegister(e: React.FormEvent) {
@@ -55,11 +118,16 @@ export function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ schoolName, fullName, email, password, country, city }),
     });
-    const data = await res.json() as { token: string; session: SessionClaims; error?: string };
-    if (!res.ok) { setAuthError(data.error ?? 'Registration failed'); return; }
+    const data = (await res.json()) as { token: string; session: SessionClaims; error?: string };
+    if (!res.ok) {
+      setAuthError(data.error ?? 'Registration failed');
+      return;
+    }
     sessionStorage.setItem('soa_token', data.token);
     sessionStorage.setItem('soa_session', JSON.stringify(data.session));
-    setToken(data.token); setSession(data.session); setView('dashboard');
+    setToken(data.token);
+    setSession(data.session);
+    navigate('dashboard');
   }
 
   async function handleLogin(e: React.FormEvent) {
@@ -70,199 +138,416 @@ export function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
     });
-    const data = await res.json() as { token: string; session: SessionClaims; error?: string };
-    if (!res.ok) { setAuthError(data.error ?? 'Login failed'); return; }
+    const data = (await res.json()) as { token: string; session: SessionClaims; error?: string };
+    if (!res.ok) {
+      setAuthError(data.error ?? 'Login failed');
+      return;
+    }
     sessionStorage.setItem('soa_token', data.token);
     sessionStorage.setItem('soa_session', JSON.stringify(data.session));
-    setToken(data.token); setSession(data.session); setView('dashboard');
+    setToken(data.token);
+    setSession(data.session);
+    navigate('dashboard');
   }
 
   function logout() {
-    sessionStorage.clear(); setToken(null); setSession(null); setView('showcase');
-  }
-
-  async function publishWebsite() {
-    if (!token) return;
-    await fetch('/api/website/config', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ directoryOptIn: true }),
-    });
-    const res = await fetch('/api/website/publish', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
-    if (res.ok) setPubStatus('Website published and listed in School Discovery Directory.');
+    sessionStorage.removeItem('soa_token');
+    sessionStorage.removeItem('soa_session');
+    setToken(null);
+    setSession(null);
+    navigate('home');
   }
 
   async function trackApplication(e: React.FormEvent) {
     e.preventDefault();
+    setTrackError('');
     const res = await fetch(`/api/admissions/track/${encodeURIComponent(trackingCode.trim())}`);
-    const d = await res.json() as { application?: Record<string, unknown>; error?: string };
-    setTrackResult(d.application ?? { error: d.error ?? 'Not found' });
+    const data = (await res.json()) as { application?: Record<string, unknown>; error?: string };
+    if (!res.ok) {
+      setTrackResult(null);
+      setTrackError(data.error ?? 'Application not found');
+      return;
+    }
+    setTrackResult(data.application ?? null);
+  }
+
+  const isLoggedIn = Boolean(session && token);
+  const navActive =
+    route.view === 'auth' ? undefined : (route.view as 'home' | 'directory' | 'admissions' | 'cbt');
+  const showChrome = route.view !== 'site' && !(route.view === 'dashboard' && isLoggedIn);
+
+  if (route.view === 'site' && route.slug) {
+    return (
+      <PublicSchoolSite
+        slug={route.slug}
+        onOpenPortal={openProtectedView}
+        onTrackApplication={() => navigate('admissions')}
+        onBackToPlatform={() => navigate(isLoggedIn ? 'dashboard' : 'home')}
+      />
+    );
+  }
+
+  if (route.view === 'dashboard' && isLoggedIn && session && token) {
+    return (
+      <div className="en-app-shell">
+        <div className="en-page-content">
+          <div className="en-container">
+            <UnifiedDashboard session={session} token={token} onLogout={logout} />
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <main id="top" className="sandhill-backdrop">
-      <SandhillHero
-        brandName="ScholaOS"
-        headline="Engage"
-        tagline="One connected digital school ecosystem — Sandhill-styled public websites, guided onboarding, offline-first CBT, parent & student portals, and admissions."
-        ctaLabel={session ? 'Dashboard' : 'Register Your School'}
-        onCtaClick={() => setView(session ? 'dashboard' : 'auth')}
-        onOpenDirectory={() => { setView('directory'); void directoryLoad(countryFilter); }}
-        onOpenCbt={() => setView('cbt')}
-        onOpenPortal={() => setView(session ? 'dashboard' : 'auth')}
-      />
-
-      {/* SHOWCASE */}
-      {view === 'showcase' && (
-        <section className="content-band">
-          <h2 style={{ marginBottom: '0.75rem' }}>The Complete Digital School Stack</h2>
-          <p style={{ color: 'var(--ink-muted)', maxWidth: '68ch', marginBottom: '1.75rem' }}>
-            Cloudflare Workers · D1 · R2 · KV — with a React PWA offline-first CBT runner that keeps working even when internet goes down.
-          </p>
-          <div className="grid-3">
-            {[
-              { title: 'School Website Builder', desc: 'Sandhill-inspired templates, SEO metadata, sitemaps, custom domains, opt-in School Discovery Directory. Never exposes student or financial records.' },
-              { title: 'AI Onboarding Assistant', desc: 'Deterministic guided setup wizard — no mandatory paid AI API. Collects school identity, academics, branding, and content. Human admin approval required before applying.' },
-              { title: 'School Management System', desc: 'Students, staff, classes, attendance, grading, report cards, fees, invoices, payment receipts, calendar, and announcements — all institution-isolated.' },
-              { title: 'Parent & Student Portals', desc: 'Parents see only their own linked children\'s results, attendance, and fees. Students see only their own records. Cross-tenant and cross-parent access is impossible by design.' },
-              { title: 'Online Admissions', desc: 'Public forms, tracking codes, document uploads, review workflow, admission decisions, and one-click enrolment into the student database.' },
-              { title: 'Offline-First CBT', desc: 'ECDSA P-256 signed exam packages, IndexedDB progress recovery, Service Worker caching, idempotent server sync, and audit events — no special hardware needed.' },
-            ].map(f => (
-              <div key={f.title} className="card-flat">
-                <h3 style={{ marginBottom: '0.5rem' }}>{f.title}</h3>
-                <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: 0 }}>{f.desc}</p>
-              </div>
-            ))}
-          </div>
-          <div style={{ marginTop: '1.5rem', display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-            <button type="button" className="btn-primary" onClick={() => setView('auth')}>Register Your School Free</button>
-            <button type="button" className="btn-secondary" onClick={() => setView('cbt')}>Try Offline CBT Runner</button>
-            <button type="button" className="btn-secondary" onClick={() => setView('admissions')}>Track an Application</button>
-          </div>
-        </section>
+    <div className="en-app-shell">
+      {showChrome && (
+        <EduNav
+          onHome={() => navigate('home')}
+          onDirectory={() => navigate('directory')}
+          onCbt={() => navigate('cbt')}
+          onAdmissions={() => navigate('admissions')}
+          onPortal={openProtectedView}
+          isLoggedIn={isLoggedIn}
+          onDashboard={() => navigate('dashboard')}
+          active={navActive}
+        />
       )}
 
-      {/* DIRECTORY */}
-      {view === 'directory' && (
-        <section className="content-band">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
-            <h2>School Discovery Directory</h2>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input type="search" placeholder="Country…" value={countryFilter} onChange={e => setCountryFilter(e.target.value)} style={{ maxWidth: '180px' }} />
-              <button type="button" className="btn-primary" onClick={() => void directoryLoad(countryFilter)}>Search</button>
-            </div>
-          </div>
-          <p style={{ color: 'var(--ink-muted)', fontSize: '0.88rem', marginBottom: '1rem' }}>Only schools that have published their website and opted into the directory appear here.</p>
-          <div className="grid-3">
-            {directory.map(item => (
-              <div key={item.institutionId} className="card-flat">
-                <span className="pill">{item.institutionType}</span>
-                <h3 style={{ marginTop: '0.5rem' }}>{item.name}</h3>
-                <p style={{ fontSize: '0.84rem', color: 'var(--ink-muted)' }}>{[item.city, item.state, item.country].filter(Boolean).join(', ')}</p>
-                <p style={{ fontSize: '0.88rem', margin: 0 }}>{item.tagline}</p>
-              </div>
-            ))}
-            {directory.length === 0 && <div className="card-flat">No published schools match. Schools must opt-in to appear.</div>}
-          </div>
-        </section>
-      )}
-
-      {/* OFFLINE CBT */}
-      {view === 'cbt' && (
-        <OfflineCbtRunner token={token} studentId={session?.sub ?? 'demo-student'} />
-      )}
-
-      {/* PUBLIC ADMISSIONS */}
-      {view === 'admissions' && (
-        <section className="content-band">
-          <h2 style={{ marginBottom: '1rem' }}>Online Admissions — Track Your Application</h2>
-          <form onSubmit={e => void trackApplication(e)} style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-            <div style={{ flex: 1, minWidth: '220px' }}>
-              <label htmlFor="track-code">Application Tracking Code</label>
-              <input id="track-code" value={trackingCode} onChange={e => setTrackingCode(e.target.value)} placeholder="APP-XXXXXX" required />
-            </div>
-            <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-              <button type="submit" className="btn-primary">Track</button>
-            </div>
-          </form>
-          {trackResult && (
-            <div className="card-flat">
-              {Object.entries(trackResult).map(([k, v]) => (
-                <div key={k} style={{ display: 'flex', gap: '0.75rem', padding: '0.4rem 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                  <strong style={{ minWidth: '140px', textTransform: 'capitalize', fontSize: '0.84rem' }}>{k.replace(/_/g, ' ')}</strong>
-                  <span style={{ fontSize: '0.88rem', color: 'var(--ink-muted)' }}>{String(v)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          <p style={{ marginTop: '1.5rem', color: 'var(--ink-muted)', fontSize: '0.88rem' }}>
-            To apply: <code>POST /api/admissions/apply/:cycleId</code> with <code>{'{ applicantName, guardianEmail, targetClass, payload }'}</code>
-          </p>
-        </section>
-      )}
-
-      {/* AUTH */}
-      {view === 'auth' && !session && (
-        <section className="content-band">
-          <div style={{ maxWidth: '460px' }}>
-            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-              <button type="button" className={authMode === 'register' ? 'btn-primary' : 'btn-secondary'} onClick={() => setAuthMode('register')}>Register School</button>
-              <button type="button" className={authMode === 'login' ? 'btn-primary' : 'btn-secondary'} onClick={() => setAuthMode('login')}>Sign In</button>
-            </div>
-            {authError && <div className="card-flat" style={{ marginBottom: '1rem', borderLeft: '4px solid var(--coral-accent)', padding: '0.6rem 0.9rem' }}>{authError}</div>}
-
-            {authMode === 'register' ? (
-              <form onSubmit={e => void handleRegister(e)} style={{ display: 'grid', gap: '0.85rem' }}>
-                <h2>Register Your School — Starter Free</h2>
-                {[
-                  { id: 'rg-school', label: 'School Name', val: schoolName, set: setSchoolName, type: 'text', req: true },
-                  { id: 'rg-name', label: 'Your Full Name', val: fullName, set: setFullName, type: 'text', req: true },
-                  { id: 'rg-email', label: 'Email', val: email, set: setEmail, type: 'email', req: true },
-                  { id: 'rg-pass', label: 'Password (min 8 chars)', val: password, set: setPassword, type: 'password', req: true },
-                  { id: 'rg-country', label: 'Country', val: country, set: setCountry, type: 'text', req: false },
-                  { id: 'rg-city', label: 'City', val: city, set: setCity, type: 'text', req: false },
-                ].map(f => (
-                  <div key={f.id}>
-                    <label htmlFor={f.id}>{f.label}</label>
-                    <input id={f.id} type={f.type} required={f.req} minLength={f.id === 'rg-pass' ? 8 : undefined}
-                      value={f.val} onChange={e => f.set(e.target.value)} />
-                  </div>
-                ))}
-                <button type="submit" className="btn-primary">Create School Workspace</button>
-              </form>
-            ) : (
-              <form onSubmit={e => void handleLogin(e)} style={{ display: 'grid', gap: '0.85rem' }}>
-                <h2>Sign In to Your School</h2>
-                <div>
-                  <label htmlFor="lg-email">Email</label>
-                  <input id="lg-email" type="email" required value={email} onChange={e => setEmail(e.target.value)} />
-                </div>
-                <div>
-                  <label htmlFor="lg-pass">Password</label>
-                  <input id="lg-pass" type="password" required value={password} onChange={e => setPassword(e.target.value)} />
-                </div>
-                <button type="submit" className="btn-primary">Sign In</button>
-              </form>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* DASHBOARD */}
-      {view === 'dashboard' && session && token && (
+      {route.view === 'home' && (
         <>
-          <UnifiedDashboard session={session} token={token} onLogout={logout} />
-          {/* Website builder + onboarding below dashboard for admin */}
-          {['school_admin', 'platform_super_admin'].includes(session.role) && (
-            <section className="content-band" style={{ marginTop: '1rem' }}>
-              <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                <button type="button" className="btn-primary" onClick={() => void publishWebsite()}>Publish Website &amp; Opt Into Directory</button>
-              </div>
-              {pubStatus && <p style={{ color: 'var(--ink-muted)' }}>{pubStatus}</p>}
-              <OnboardingAssistant token={token} />
-            </section>
-          )}
+          <EduHero
+            onStartTrial={() => navigate(isLoggedIn ? 'dashboard' : 'auth')}
+            onWatchDemo={() => navigate('cbt')}
+          />
+          <EduFeatureBar />
+          <EduHowItWorks onStartTrial={() => navigate(isLoggedIn ? 'dashboard' : 'auth')} />
+          <EduAioSection onExploreFeatures={() => scrollToSection('principles')} />
+          <EduPrinciplesSection />
+          <EduStagesSection onSeeHowItWorks={() => scrollToSection('how-it-works')} />
+          <EduStatsBar onStartTrial={() => navigate(isLoggedIn ? 'dashboard' : 'auth')} />
+          <EduCtaBand
+            onStartTrial={() => navigate(isLoggedIn ? 'dashboard' : 'auth')}
+            onOpenDirectory={() => navigate('directory')}
+          />
         </>
       )}
-    </main>
+
+      {route.view === 'directory' && (
+        <main className="en-page-content">
+          <div className="en-container en-page__container">
+            <header className="en-page__head">
+              <span className="en-gold-label">School Discovery Directory</span>
+              <h1 className="en-page__title">Find a school</h1>
+              <p className="en-page__sub">
+                Only schools that have published their website and opted in appear here. Student
+                and financial records are never exposed.
+              </p>
+            </header>
+
+            <form
+              className="en-search-bar"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void directoryLoad(countryFilter);
+              }}
+            >
+              <input
+                className="en-input"
+                type="search"
+                placeholder="Filter by country…"
+                value={countryFilter}
+                onChange={(e) => setCountryFilter(e.target.value)}
+                aria-label="Filter schools by country"
+              />
+              <button type="submit" className="btn-gold">
+                Search
+              </button>
+            </form>
+
+            {directory.length === 0 ? (
+              <div className="en-empty">
+                <strong>No published schools match this search.</strong>
+                <span>Schools must publish their website and opt in to be listed.</span>
+              </div>
+            ) : (
+              <div className="en-school-grid">
+                {directory.map((item) => (
+                  <article key={item.institutionId} className="en-school-card">
+                    <div className="en-school-card__top">
+                      <div className="en-school-card__monogram" aria-hidden="true">
+                        {item.name.slice(0, 1).toUpperCase()}
+                      </div>
+                      <span className="en-badge">{item.institutionType.replace(/_/g, ' ')}</span>
+                    </div>
+                    <h2>{item.name}</h2>
+                    <p className="en-school-card__location">
+                      {[item.city, item.state, item.country].filter(Boolean).join(', ')}
+                    </p>
+                    {item.tagline && <p className="en-school-card__tagline">{item.tagline}</p>}
+                    {item.educationLevels && item.educationLevels.length > 0 && (
+                      <div className="en-school-card__levels">
+                        {item.educationLevels.slice(0, 3).map((level) => (
+                          <span key={level}>{level}</span>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-outline-gold"
+                      onClick={() => navigate('site', item.slug)}
+                    >
+                      Visit website →
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
+      {route.view === 'cbt' && (
+        <main className="en-page-content">
+          <div className="en-container en-page__container">
+            <OfflineCbtRunner
+              token={token}
+              studentId={session?.studentId ?? session?.sub ?? 'demo-student'}
+              role={session?.role}
+            />
+          </div>
+        </main>
+      )}
+
+      {route.view === 'admissions' && (
+        <main className="en-page-content">
+          <div className="en-container en-page__container">
+            <header className="en-page__head">
+              <span className="en-gold-label">Online Admissions</span>
+              <h1 className="en-page__title">Track an application</h1>
+              <p className="en-page__sub">
+                Enter the tracking code you received when you applied. Applications are submitted
+                through a school&apos;s public website.
+              </p>
+            </header>
+
+            <div className="en-panel" style={{ maxWidth: '720px' }}>
+              <form className="en-search-bar" onSubmit={(e) => void trackApplication(e)}>
+                <input
+                  className="en-input"
+                  value={trackingCode}
+                  onChange={(e) => setTrackingCode(e.target.value)}
+                  placeholder="APP-XXXXXXXX"
+                  aria-label="Application tracking code"
+                  required
+                />
+                <button type="submit" className="btn-gold">
+                  Track application
+                </button>
+              </form>
+
+              {trackError && <div className="en-alert en-alert--error">{trackError}</div>}
+              {trackResult && (
+                <dl className="en-result-list">
+                  {Object.entries(trackResult).map(([key, value]) => (
+                    <div key={key}>
+                      <dt>{key.replace(/_/g, ' ')}</dt>
+                      <dd>{String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+
+              <p className="en-muted" style={{ marginBottom: 0 }}>
+                Looking for a school to apply to?{' '}
+                <button type="button" className="en-link-btn" onClick={() => navigate('directory')}>
+                  Browse the directory →
+                </button>
+              </p>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {(route.view === 'auth' || (route.view === 'dashboard' && !isLoggedIn)) && (
+        <main className="en-auth">
+          <div className="en-auth__aside">
+            <span className="en-hero__label">ScholaOS for Schools</span>
+            <h1>
+              One platform.
+              <br />
+              <em>Every school day.</em>
+            </h1>
+            <p>
+              Publish a professional website, manage academics and fees, admit students online, and
+              run signed offline CBT — without stitching together six tools.
+            </p>
+            <ul className="en-auth__points">
+              <li>Starter plan free for up to 150 students</li>
+              <li>Parent and student portals with strict isolation</li>
+              <li>Offline exam recovery and idempotent sync</li>
+            </ul>
+            <button className="en-link-btn en-link-btn--light" onClick={() => navigate('home')}>
+              ← Back to platform overview
+            </button>
+          </div>
+
+          <div className="en-auth__main">
+            <div className="en-auth__card">
+              <div className="en-tab-bar" role="tablist" aria-label="Authentication mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'register'}
+                  className={`en-tab-btn${authMode === 'register' ? ' active' : ''}`}
+                  onClick={() => {
+                    setAuthMode('register');
+                    setAuthError('');
+                  }}
+                >
+                  Register school
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'login'}
+                  className={`en-tab-btn${authMode === 'login' ? ' active' : ''}`}
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthError('');
+                  }}
+                >
+                  Sign in
+                </button>
+              </div>
+
+              {authError && <div className="en-alert en-alert--error">{authError}</div>}
+
+              {authMode === 'register' ? (
+                <form onSubmit={(e) => void handleRegister(e)} className="en-form-grid">
+                  <div>
+                    <h2 className="en-auth__title">Create your school workspace</h2>
+                    <p className="en-muted" style={{ marginTop: '0.35rem' }}>
+                      Free starter plan. No card required.
+                    </p>
+                  </div>
+                  <label className="en-field">
+                    <span className="en-label">School name</span>
+                    <input
+                      className="en-input"
+                      value={schoolName}
+                      onChange={(e) => setSchoolName(e.target.value)}
+                      autoComplete="organization"
+                      required
+                    />
+                  </label>
+                  <label className="en-field">
+                    <span className="en-label">Your full name</span>
+                    <input
+                      className="en-input"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      autoComplete="name"
+                      required
+                    />
+                  </label>
+                  <div className="en-field-row">
+                    <label className="en-field">
+                      <span className="en-label">Country</span>
+                      <input
+                        className="en-input"
+                        value={country}
+                        onChange={(e) => setCountry(e.target.value)}
+                        autoComplete="country-name"
+                      />
+                    </label>
+                    <label className="en-field">
+                      <span className="en-label">City</span>
+                      <input
+                        className="en-input"
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        autoComplete="address-level2"
+                      />
+                    </label>
+                  </div>
+                  <label className="en-field">
+                    <span className="en-label">Work email</span>
+                    <input
+                      className="en-input"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      required
+                    />
+                  </label>
+                  <label className="en-field">
+                    <span className="en-label">Password</span>
+                    <input
+                      className="en-input"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      minLength={8}
+                      autoComplete="new-password"
+                      required
+                    />
+                    <span className="en-help">At least 8 characters.</span>
+                  </label>
+                  <button type="submit" className="btn-gold" style={{ justifyContent: 'center' }}>
+                    Create school workspace
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={(e) => void handleLogin(e)} className="en-form-grid">
+                  <div>
+                    <h2 className="en-auth__title">Welcome back</h2>
+                    <p className="en-muted" style={{ marginTop: '0.35rem' }}>
+                      Sign in to your school workspace.
+                    </p>
+                  </div>
+                  <label className="en-field">
+                    <span className="en-label">Email</span>
+                    <input
+                      className="en-input"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      required
+                    />
+                  </label>
+                  <label className="en-field">
+                    <span className="en-label">Password</span>
+                    <input
+                      className="en-input"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
+                      required
+                    />
+                  </label>
+                  <button type="submit" className="btn-gold" style={{ justifyContent: 'center' }}>
+                    Sign in
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        </main>
+      )}
+
+      {showChrome && (
+        <EduFooter
+          onHome={() => navigate('home')}
+          onDirectory={() => navigate('directory')}
+          onCbt={() => navigate('cbt')}
+          onAdmissions={() => navigate('admissions')}
+          onPortal={openProtectedView}
+        />
+      )}
+    </div>
   );
 }

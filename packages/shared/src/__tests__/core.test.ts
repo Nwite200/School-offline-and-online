@@ -100,5 +100,12 @@ describe('RBAC 7-Role Permissions Matrix', () => {
 
     expect(hasPermission('school_admin', 'website:publish')).toBe(true);
     expect(hasPermission('school_admin', 'support:grant_session')).toBe(true);
+
+    expect(hasPermission('teacher', 'school:read_students')).toBe(true);
+    expect(hasPermission('teacher', 'school:manage_students')).toBe(false);
+    expect(hasPermission('teacher', 'cbt:sync_submission')).toBe(true);
+    expect(hasPermission('teacher', 'school:read_announcements')).toBe(true);
+    expect(hasPermission('parent', 'school:read_announcements')).toBe(false);
+    expect(hasPermission('parent', 'cbt:sync_submission')).toBe(false);
   });
 });

@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { SessionClaims } from '@school/shared';
+import { AdmissionsManager } from '../admissions/AdmissionsManager.js';
+import { WebsiteBuilder } from '../website/WebsiteBuilder.js';
+import { OnboardingAssistant } from '../onboarding/OnboardingAssistant.js';
+import { ExamComposer } from '../cbt-author/ExamComposer.js';
+import { StudentDirectory } from '../school/StudentDirectory.js';
+import { FeeManager } from '../school/FeeManager.js';
+import { AttendanceManager } from '../school/AttendanceManager.js';
+import { PortalView } from '../portal/PortalView.js';
 
 interface DashboardProps {
   session: SessionClaims;
@@ -7,26 +15,37 @@ interface DashboardProps {
   onLogout: () => void;
 }
 
-type DashTab = 'overview' | 'students' | 'attendance' | 'fees' | 'cbt' | 'announcements' | 'admissions' | 'subscription' | 'portals';
+type DashTab = 'overview' | 'students' | 'attendance' | 'fees' | 'cbt' | 'announcements' | 'admissions' | 'website' | 'setup' | 'subscription' | 'portals';
 
-interface StudentRow { id: string; admission_no: string; full_name: string; class_name: string | null; status: string; }
-interface InvoiceRow { id: string; title: string; amount_cents: number; paid_cents: number; currency: string; status: string; student_name: string; }
 interface AnnRow { id: string; title: string; body: string; audience: string; created_at: string; }
 interface ExamRow { id: string; title: string; duration_minutes: number; status: string; starts_at: string | null; }
 interface SubRow { plan_tier: string; status: string; student_count: number; max_students: number; max_storage_mb: number; }
+interface InvoiceRow { amount_cents: number; paid_cents: number; currency: string; }
+interface OverviewData {
+  schoolName: string;
+  students: number;
+  exams: number;
+  publishedExams: number;
+  invoices: number;
+  outstandingCents: number;
+  currency: string;
+  announcements: number;
+  websitePublished: boolean;
+  openCycles: number;
+}
 
-function formatCurrency(cents: number, currency = 'USD') {
+function formatMoney(cents: number, currency = 'USD') {
   return (cents / 100).toLocaleString('en-US', { style: 'currency', currency });
 }
 
 export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
   const [tab, setTab] = useState<DashTab>('overview');
-  const [students, setStudents] = useState<StudentRow[]>([]);
-  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [announcements, setAnnouncements] = useState<AnnRow[]>([]);
   const [exams, setExams] = useState<ExamRow[]>([]);
   const [sub, setSub] = useState<SubRow | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
+  const [cbtReload, setCbtReload] = useState(0);
+  const [overview, setOverview] = useState<OverviewData | null>(null);
 
   // Student portal state
   const [myExams, setMyExams] = useState<ExamRow[]>([]);
@@ -37,20 +56,18 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
   const canManageFees = ['school_admin', 'platform_super_admin'].includes(session.role);
   const canManageAdmissions = ['school_admin', 'admissions_officer', 'platform_super_admin'].includes(session.role);
   const canBilling = ['school_admin', 'platform_super_admin'].includes(session.role);
+  const canBuildWebsite = ['school_admin', 'platform_super_admin'].includes(session.role);
+  const canAuthorCbt = ['school_admin', 'platform_super_admin', 'teacher'].includes(session.role);
   const isStudent = session.role === 'student';
   const isParent = session.role === 'parent';
 
   useEffect(() => {
-    if (tab === 'students' && canManageStudents) {
-      fetch('/api/school/students', { headers: authHeaders })
-        .then(r => r.json()).then((d: { students: StudentRow[] }) => setStudents(d.students ?? [])).catch(() => {});
-    }
-    if (tab === 'fees' && canManageFees) {
-      fetch('/api/school/invoices', { headers: authHeaders })
-        .then(r => r.json()).then((d: { invoices: InvoiceRow[] }) => setInvoices(d.invoices ?? [])).catch(() => {});
-    }
     if (tab === 'announcements') {
-      const url = isStudent ? '/api/portal/student/announcements' : '/api/school/announcements';
+      const url = isStudent
+        ? '/api/portal/student/announcements'
+        : isParent
+          ? '/api/portal/parent/announcements'
+          : '/api/school/announcements';
       fetch(url, { headers: authHeaders })
         .then(r => r.json()).then((d: { announcements: AnnRow[] }) => setAnnouncements(d.announcements ?? [])).catch(() => {});
     }
@@ -72,10 +89,78 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
         .then(r => r.json()).then((d: { announcements: AnnRow[] }) => setMyAnn(d.announcements ?? [])).catch(() => {});
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, session.role, cbtReload]);
+
+  useEffect(() => {
+    if (tab !== 'overview' || isStudent || isParent) return;
+    let cancelled = false;
+    const headers = { Authorization: `Bearer ${token}` };
+
+    (async () => {
+      const [studentsRes, examsRes, announcementsRes, invoicesRes, websiteRes, cyclesRes] =
+        await Promise.all([
+          fetch('/api/school/students', { headers }),
+          fetch('/api/cbt/exams', { headers }),
+          fetch('/api/school/announcements', { headers }),
+          canManageFees ? fetch('/api/school/invoices', { headers }) : Promise.resolve(null),
+          canBuildWebsite ? fetch('/api/website/config', { headers }) : Promise.resolve(null),
+          canManageAdmissions
+            ? fetch('/api/admissions/manage/cycles', { headers })
+            : Promise.resolve(null),
+        ]);
+
+      if (cancelled) return;
+
+      const studentsData = studentsRes.ok
+        ? ((await studentsRes.json()) as { students: unknown[] })
+        : { students: [] };
+      const examsData = examsRes.ok
+        ? ((await examsRes.json()) as { exams: ExamRow[] })
+        : { exams: [] };
+      const announcementsData = announcementsRes.ok
+        ? ((await announcementsRes.json()) as { announcements: unknown[] })
+        : { announcements: [] };
+      const invoicesData =
+        invoicesRes && invoicesRes.ok
+          ? ((await invoicesRes.json()) as { invoices: InvoiceRow[] })
+          : { invoices: [] };
+      const websiteData =
+        websiteRes && websiteRes.ok
+          ? ((await websiteRes.json()) as { config: { is_published: number; name?: string } })
+          : null;
+      const cyclesData =
+        cyclesRes && cyclesRes.ok
+          ? ((await cyclesRes.json()) as { cycles: Array<{ is_open: number }> })
+          : { cycles: [] };
+
+      const invoiceRows = invoicesData.invoices ?? [];
+      const currency = invoiceRows[0]?.currency ?? 'USD';
+
+      setOverview({
+        schoolName: websiteData?.config?.name ?? '',
+        students: studentsData.students?.length ?? 0,
+        exams: examsData.exams?.length ?? 0,
+        publishedExams: (examsData.exams ?? []).filter((exam) => exam.status === 'published').length,
+        invoices: invoiceRows.length,
+        outstandingCents: invoiceRows.reduce(
+          (sum, invoice) => sum + Math.max(0, invoice.amount_cents - invoice.paid_cents),
+          0,
+        ),
+        currency,
+        announcements: announcementsData.announcements?.length ?? 0,
+        websitePublished: websiteData?.config?.is_published === 1,
+        openCycles: (cyclesData.cycles ?? []).filter((cycle) => cycle.is_open === 1).length,
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, session.role]);
 
   const roleBadgeColor: Record<string, string> = {
-    platform_super_admin: '#7c3aed', school_admin: '#0ea5e9',
+    platform_super_admin: '#7c3aed', school_admin: '#1E3A5F',
     teacher: '#059669', student: '#d97706', parent: '#db2777',
     admissions_officer: '#dc2626', onboarding_assistant: '#6366f1',
   };
@@ -88,6 +173,8 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
     { id: 'cbt', label: isStudent ? 'My Exams' : 'CBT Exams', show: !isParent },
     { id: 'announcements', label: 'Announcements', show: true },
     { id: 'admissions', label: 'Admissions', show: canManageAdmissions },
+    { id: 'website', label: 'Website', show: canBuildWebsite },
+    { id: 'setup', label: 'Setup', show: canBuildWebsite },
     { id: 'subscription', label: 'Subscription', show: canBilling },
     { id: 'portals', label: isParent ? 'My Children' : 'Portals', show: isStudent || isParent },
   ];
@@ -100,7 +187,10 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
     });
     if (res.ok) {
       setStatusMsg('Announcement posted.');
-      setTab('overview');
+      const refreshed = (await fetch('/api/school/announcements', { headers: authHeaders }).then(
+        (r) => r.json(),
+      )) as { announcements: AnnRow[] };
+      setAnnouncements(refreshed.announcements ?? []);
       setTab('announcements');
     }
   }
@@ -132,8 +222,8 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '1rem' }}>
         <div>
           <h2 style={{ marginBottom: '0.25rem' }}>School Dashboard</h2>
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <span style={{ display: 'inline-block', background: roleBadgeColor[session.role] ?? '#374151', color: '#fff', fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.6rem', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-block', background: roleBadgeColor[session.role] ?? '#374151', color: '#fff', fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.6rem', letterSpacing: '0.08em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
               {session.role.replace(/_/g, ' ')}
             </span>
             <span style={{ fontSize: '0.84rem', color: 'var(--ink-muted)' }}>{session.fullName} · {session.email}</span>
@@ -143,143 +233,197 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
       </div>
 
       {/* Nav tabs — only show permitted tabs */}
-      <nav style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginBottom: '1.5rem' }} aria-label="Dashboard Navigation">
+      <nav className="en-tab-bar" aria-label="Dashboard Navigation">
         {tabs.filter(t => t.show).map(t => (
           <button key={t.id} type="button"
             onClick={() => setTab(t.id)}
-            style={{
-              padding: '0.45rem 0.9rem', fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer',
-              border: 0, fontFamily: 'var(--font-display)',
-              background: tab === t.id ? 'var(--ink)' : 'rgba(10,17,31,0.07)',
-              color: tab === t.id ? '#fff' : 'var(--ink)',
-            }}
+            className={`en-tab-btn${tab === t.id ? ' active' : ''}`}
+            aria-current={tab === t.id ? 'page' : undefined}
           >{t.label}</button>
         ))}
       </nav>
 
       {statusMsg && (
-        <div className="card-flat" style={{ marginBottom: '1rem', borderLeft: '4px solid var(--cyan-end)', padding: '0.75rem 1rem' }}>{statusMsg}</div>
+        <div className="en-alert" style={{ marginTop: 0 }}>{statusMsg}</div>
       )}
 
       {/* Overview */}
       {tab === 'overview' && (
         <div>
-          <div className="grid-3">
-            <div className="card-flat">
-              <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--ink-muted)', fontWeight: 700 }}>Institution</div>
-              <h3 style={{ marginTop: '0.4rem' }}>{session.institutionId.slice(0, 8)}…</h3>
-            </div>
-            <div className="card-flat">
-              <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--ink-muted)', fontWeight: 700 }}>Role</div>
-              <h3 style={{ marginTop: '0.4rem' }}>{session.role.replace(/_/g, ' ')}</h3>
-            </div>
-            <div className="card-flat">
-              <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--ink-muted)', fontWeight: 700 }}>Offline CBT</div>
-              <h3 style={{ marginTop: '0.4rem' }}>Ready</h3>
-              <p style={{ fontSize: '0.82rem', color: 'var(--ink-muted)', margin: '0.2rem 0 0' }}>Web Crypto P-256 · IndexedDB · Auto-Sync</p>
-            </div>
-          </div>
-          {isStudent && myAnn.length > 0 && (
-            <div style={{ marginTop: '1.25rem' }}>
-              <h3>Latest Announcements</h3>
-              {myAnn.slice(0, 3).map(a => (
-                <div key={a.id} className="card-flat" style={{ marginTop: '0.6rem' }}>
-                  <strong>{a.title}</strong>
-                  <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem', color: 'var(--ink-muted)' }}>{a.body}</p>
+          {!isStudent && !isParent ? (
+            <>
+              <div className="en-overview-stats">
+                <button type="button" className="en-overview-stat" onClick={() => setTab('students')}>
+                  <span>Students</span>
+                  <strong>{overview ? overview.students : '—'}</strong>
+                  <small>enrolled records</small>
+                </button>
+                <button type="button" className="en-overview-stat" onClick={() => setTab('cbt')}>
+                  <span>CBT exams</span>
+                  <strong>{overview ? overview.exams : '—'}</strong>
+                  <small>{overview ? `${overview.publishedExams} published` : 'signed packages'}</small>
+                </button>
+                <button type="button" className="en-overview-stat" onClick={() => setTab('fees')}>
+                  <span>Outstanding fees</span>
+                  <strong>
+                    {overview
+                      ? formatMoney(overview.outstandingCents, overview.currency)
+                      : '—'}
+                  </strong>
+                  <small>{overview ? `${overview.invoices} invoice${overview.invoices === 1 ? '' : 's'}` : 'fee records'}</small>
+                </button>
+                <button
+                  type="button"
+                  className="en-overview-stat"
+                  onClick={() => setTab('announcements')}
+                >
+                  <span>Announcements</span>
+                  <strong>{overview ? overview.announcements : '—'}</strong>
+                  <small>posted notices</small>
+                </button>
+              </div>
+
+              <div className="en-overview-grid">
+                <section className="en-panel">
+                  <h3 className="en-panel__title">Setup progress</h3>
+                  <ul className="en-checklist">
+                    {[
+                      {
+                        label: 'Publish your public website',
+                        done: overview?.websitePublished ?? false,
+                        action: () => setTab('website'),
+                      },
+                      {
+                        label: 'Open an admission cycle',
+                        done: (overview?.openCycles ?? 0) > 0,
+                        action: () => setTab('admissions'),
+                      },
+                      {
+                        label: 'Add your first students',
+                        done: (overview?.students ?? 0) > 0,
+                        action: () => setTab('students'),
+                      },
+                      {
+                        label: 'Create a signed CBT exam',
+                        done: (overview?.exams ?? 0) > 0,
+                        action: () => setTab('cbt'),
+                      },
+                    ].map((item) => (
+                      <li key={item.label} className={item.done ? 'done' : ''}>
+                        <span className="en-checklist__mark" aria-hidden="true">
+                          {item.done ? '✓' : '○'}
+                        </span>
+                        <span>{item.label}</span>
+                        {!item.done && (
+                          <button type="button" className="en-link-btn" onClick={item.action}>
+                            Start
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                <section className="en-panel">
+                  <h3 className="en-panel__title">Workspace</h3>
+                  <dl className="en-workspace-list">
+                    <div>
+                      <dt>Institution</dt>
+                      <dd>
+                        {overview?.schoolName ||
+                          session.institutionName ||
+                          `${session.institutionId.slice(0, 8)}…`}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Role</dt>
+                      <dd>{session.role.replace(/_/g, ' ')}</dd>
+                    </div>
+                    <div>
+                      <dt>Offline CBT</dt>
+                      <dd>Ready · P-256 · IndexedDB</dd>
+                    </div>
+                    <div>
+                      <dt>Public website</dt>
+                      <dd>{overview?.websitePublished ? 'Published' : 'Draft / unpublished'}</dd>
+                    </div>
+                  </dl>
+                  {canBuildWebsite && (
+                    <button
+                      type="button"
+                      className="btn-outline-gold"
+                      style={{ marginTop: '0.9rem' }}
+                      onClick={() => setTab('website')}
+                    >
+                      Open website builder →
+                    </button>
+                  )}
+                </section>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid-3">
+                <div className="card-flat">
+                  <div className="en-kicker">Role</div>
+                  <h3 style={{ marginTop: '0.4rem' }}>{session.role.replace(/_/g, ' ')}</h3>
                 </div>
-              ))}
-            </div>
+                <div className="card-flat">
+                  <div className="en-kicker">Offline CBT</div>
+                  <h3 style={{ marginTop: '0.4rem' }}>Ready</h3>
+                  <p className="en-muted" style={{ margin: '0.2rem 0 0', fontSize: '0.82rem' }}>
+                    Web Crypto P-256 · IndexedDB · Auto-Sync
+                  </p>
+                </div>
+                <div className="card-flat">
+                  <div className="en-kicker">{isParent ? 'Children' : 'Report cards'}</div>
+                  <h3 style={{ marginTop: '0.4rem' }}>
+                    {isParent ? 'Linked records' : 'Published results'}
+                  </h3>
+                  <button
+                    type="button"
+                    className="en-link-btn"
+                    style={{ marginTop: '0.4rem' }}
+                    onClick={() => setTab('portals')}
+                  >
+                    Open {isParent ? 'parent' : 'student'} portal →
+                  </button>
+                </div>
+              </div>
+              {isStudent && myAnn.length > 0 && (
+                <div style={{ marginTop: '1.25rem' }}>
+                  <h3>Latest Announcements</h3>
+                  {myAnn.slice(0, 3).map(a => (
+                    <div key={a.id} className="card-flat" style={{ marginTop: '0.6rem' }}>
+                      <strong>{a.title}</strong>
+                      <p style={{ margin: '0.25rem 0 0', fontSize: '0.88rem', color: 'var(--ink-muted)' }}>{a.body}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
 
       {/* Students */}
       {tab === 'students' && canManageStudents && (
-        <div>
-          <h3 style={{ marginBottom: '1rem' }}>Students ({students.length})</h3>
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '2px solid var(--border-subtle)', textAlign: 'left' }}>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Admission No.</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Full Name</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Class</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {students.map(s => (
-                  <tr key={s.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <td style={{ padding: '0.5rem 0.75rem', fontFamily: 'var(--font-display)', fontWeight: 600 }}>{s.admission_no}</td>
-                    <td style={{ padding: '0.5rem 0.75rem' }}>{s.full_name}</td>
-                    <td style={{ padding: '0.5rem 0.75rem', color: 'var(--ink-muted)' }}>{s.class_name ?? '—'}</td>
-                    <td style={{ padding: '0.5rem 0.75rem' }}>
-                      <span className={`pill ${s.status === 'active' ? '' : 'offline'}`}>{s.status}</span>
-                    </td>
-                  </tr>
-                ))}
-                {students.length === 0 && (
-                  <tr><td colSpan={4} style={{ padding: '1rem', color: 'var(--ink-muted)' }}>No students enrolled yet. Use the Onboarding Assistant or add students via the API.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <StudentDirectory
+          token={token}
+          canManage={['school_admin', 'platform_super_admin'].includes(session.role)}
+        />
       )}
 
       {/* Attendance */}
       {tab === 'attendance' && canManageStudents && (
-        <div>
-          <h3>Attendance Manager</h3>
-          <p style={{ color: 'var(--ink-muted)', marginTop: '0.5rem', fontSize: '0.9rem' }}>
-            Use <code>POST /api/school/attendance</code> with <code>{'{ classId, attendanceDate, records: [{studentId, status}] }'}</code>.<br />
-            Duplicate records for the same day are automatically updated (upserted).
-          </p>
-          <div className="card-flat" style={{ marginTop: '1rem' }}>
-            <strong>Quick API Reference</strong>
-            <pre style={{ fontSize: '0.78rem', overflow: 'auto', marginTop: '0.5rem', background: '#f0f4f8', padding: '0.75rem' }}>{JSON.stringify({
-              endpoint: 'POST /api/school/attendance',
-              body: { classId: '<id>', attendanceDate: '2026-11-29', records: [{ studentId: '<id>', status: 'present' }] }
-            }, null, 2)}</pre>
-          </div>
-        </div>
+        <AttendanceManager
+          token={token}
+          canManage={['school_admin', 'platform_super_admin', 'teacher'].includes(session.role)}
+        />
       )}
 
       {/* Fees */}
-      {tab === 'fees' && canManageFees && (
-        <div>
-          <h3 style={{ marginBottom: '1rem' }}>Fee Invoices ({invoices.length})</h3>
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '2px solid var(--border-subtle)', textAlign: 'left' }}>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Student</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Title</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Amount</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Paid</th>
-                  <th style={{ padding: '0.5rem 0.75rem', fontWeight: 700 }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {invoices.map(inv => (
-                  <tr key={inv.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <td style={{ padding: '0.5rem 0.75rem' }}>{inv.student_name}</td>
-                    <td style={{ padding: '0.5rem 0.75rem' }}>{inv.title}</td>
-                    <td style={{ padding: '0.5rem 0.75rem' }}>{formatCurrency(inv.amount_cents, inv.currency)}</td>
-                    <td style={{ padding: '0.5rem 0.75rem', color: 'var(--ink-muted)' }}>{formatCurrency(inv.paid_cents, inv.currency)}</td>
-                    <td style={{ padding: '0.5rem 0.75rem' }}>
-                      <span className={`pill ${inv.status === 'paid' ? '' : 'offline'}`}>{inv.status}</span>
-                    </td>
-                  </tr>
-                ))}
-                {invoices.length === 0 && (
-                  <tr><td colSpan={5} style={{ padding: '1rem', color: 'var(--ink-muted)' }}>No fee invoices yet.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+      {tab === 'fees' && canManageFees && <FeeManager token={token} />}
 
       {/* CBT Exams */}
       {tab === 'cbt' && !isParent && (
@@ -294,9 +438,14 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
               </div>
             ))}
             {(isStudent ? myExams : exams).length === 0 && (
-              <div className="card-flat">No exams yet. Create a signed CBT package using the Offline CBT Runner.</div>
+              <div className="card-flat">No exams yet. Create a signed CBT package using the exam composer below.</div>
             )}
           </div>
+          {canAuthorCbt && (
+            <div style={{ marginTop: '1.25rem' }}>
+              <ExamComposer token={token} onCreated={() => setCbtReload((n) => n + 1)} />
+            </div>
+          )}
         </div>
       )}
 
@@ -323,21 +472,14 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
 
       {/* Admissions */}
       {tab === 'admissions' && canManageAdmissions && (
-        <div>
-          <h3>Online Admissions</h3>
-          <p style={{ color: 'var(--ink-muted)', fontSize: '0.9rem', marginTop: '0.5rem' }}>
-            Public applicants use <code>POST /api/admissions/apply/:cycleId</code> and track via <code>GET /api/admissions/track/:code</code>.
-          </p>
-          <div className="grid-3" style={{ marginTop: '1rem' }}>
-            {['submitted', 'under_review', 'accepted', 'enrolled'].map(st => (
-              <div key={st} className="card-flat">
-                <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: 700, color: 'var(--ink-muted)' }}>{st.replace('_', ' ')}</div>
-                <p style={{ fontSize: '0.88rem', marginTop: '0.3rem' }}>Filter via <code>GET /api/admissions/manage/applications?status={st}</code></p>
-              </div>
-            ))}
-          </div>
-        </div>
+        <AdmissionsManager token={token} />
       )}
+
+      {/* Website Builder */}
+      {tab === 'website' && canBuildWebsite && <WebsiteBuilder token={token} />}
+
+      {/* Guided Setup */}
+      {tab === 'setup' && canBuildWebsite && <OnboardingAssistant token={token} />}
 
       {/* Subscription */}
       {tab === 'subscription' && canBilling && (
@@ -385,48 +527,7 @@ export function UnifiedDashboard({ session, token, onLogout }: DashboardProps) {
 
       {/* Parent / Student Portals */}
       {tab === 'portals' && (isStudent || isParent) && (
-        <div>
-          <h3>{isParent ? 'Parent Portal — My Linked Children' : 'Student Portal'}</h3>
-          <p style={{ color: 'var(--ink-muted)', marginTop: '0.5rem', fontSize: '0.9rem' }}>
-            {isParent
-              ? 'Your children, their attendance, report cards, and fee invoices are only visible to you.'
-              : 'Your report cards, attendance, and published exam schedules are strictly private to you.'}
-          </p>
-          <div className="grid-3" style={{ marginTop: '1rem' }}>
-            {isParent && (
-              <>
-                <div className="card-flat">
-                  <strong>Children</strong>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: '0.3rem 0 0' }}>GET /api/portal/parent/children</p>
-                </div>
-                <div className="card-flat">
-                  <strong>Attendance</strong>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: '0.3rem 0 0' }}>GET /api/portal/parent/children/:id/attendance</p>
-                </div>
-                <div className="card-flat">
-                  <strong>Fee Invoices</strong>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: '0.3rem 0 0' }}>GET /api/portal/parent/children/:id/invoices</p>
-                </div>
-              </>
-            )}
-            {isStudent && (
-              <>
-                <div className="card-flat">
-                  <strong>My Profile</strong>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: '0.3rem 0 0' }}>GET /api/portal/student/me</p>
-                </div>
-                <div className="card-flat">
-                  <strong>Report Cards</strong>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: '0.3rem 0 0' }}>GET /api/portal/student/report-cards</p>
-                </div>
-                <div className="card-flat">
-                  <strong>CBT Exams</strong>
-                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', margin: '0.3rem 0 0' }}>GET /api/portal/student/exams</p>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
+        <PortalView token={token} role={session.role} />
       )}
     </section>
   );

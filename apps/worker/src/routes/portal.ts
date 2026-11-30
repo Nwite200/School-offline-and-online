@@ -10,11 +10,6 @@ portalRoutes.use('*', requireAuth);
 // PARENT PORTAL — strict parent_student_links join
 // ───────────────────────────────────────────────
 
-function linkedStudentsSubquery(parentUserId: string, institutionId: string) {
-  return `SELECT student_id FROM parent_student_links
-          WHERE parent_user_id = '${parentUserId}' AND institution_id = '${institutionId}'`;
-}
-
 portalRoutes.get('/parent/children', requirePermission('portal:parent_read_linked'), async (c) => {
   const session = c.get('session');
   const rows = await c.env.DB.prepare(
@@ -166,4 +161,19 @@ portalRoutes.get('/student/announcements', requirePermission('portal:student_rea
      ORDER BY created_at DESC LIMIT 20`
   ).bind(session.institutionId).all();
   return c.json({ announcements: rows.results ?? [] });
+});
+
+portalRoutes.get('/student/invoices', requirePermission('portal:student_read_self'), async (c) => {
+  const session = c.get('session');
+  const student = await c.env.DB.prepare(
+    `SELECT id FROM students WHERE user_id = ? AND institution_id = ?`
+  ).bind(session.sub, session.institutionId).first<{ id: string }>();
+  if (!student) return c.json({ error: 'Student record not found' }, 404);
+
+  const rows = await c.env.DB.prepare(
+    `SELECT id, title, amount_cents, paid_cents, currency, status, due_date
+     FROM fee_invoices WHERE student_id = ? AND institution_id = ?
+     ORDER BY created_at DESC`
+  ).bind(student.id, session.institutionId).all();
+  return c.json({ invoices: rows.results ?? [] });
 });
